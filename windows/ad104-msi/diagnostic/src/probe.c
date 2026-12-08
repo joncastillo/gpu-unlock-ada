@@ -96,7 +96,7 @@ static void BarJson(TEXT *t,DISPLAY *d,UINTN index,EFI_BOOT_SERVICES *bs) {
     TextPut(t,"}");
 }
 static void DisplayJson(TEXT *t,DISPLAY *d,EFI_BOOT_SERVICES *bs) {
-    UINTN i;UINT8 hash[32];BOOLEAN target=(BOOLEAN)(Read16(d->config)==0x10de&&Read16(d->config+2)==0x2782);
+    UINTN i;UINT8 hash[32];const PROBE_TARGET *target=FindTarget(d->config,64);
     TextPut(t,"{\"vendor\":");TextHex(t,Read16(d->config),4);
     TextPut(t,",\"device_id\":");TextHex(t,Read16(d->config+2),4);
     TextPut(t,",\"subsystem_vendor\":");TextHex(t,Read16(d->config+44),4);
@@ -120,8 +120,8 @@ static void DisplayJson(TEXT *t,DISPLAY *d,EFI_BOOT_SERVICES *bs) {
     TextPut(t,"],\"cached_efi_rom\":{\"size\":");TextDec(t,d->pci->RomSize);
     TextPut(t,",\"sha256\":");
     /* Hash only an exact expected card's bounded, structurally checked cached ROM. */
-    if(target&&ExactTarget(d->config,64)&&d->pci->RomSize<=PROBE_ROM_MAX&&
-        RomPcirValid(d->pci->RomImage,(UINTN)d->pci->RomSize,0x10de,0x2782)) {
+    if(target&&d->pci->RomSize<=PROBE_ROM_MAX&&
+        RomPcirValid(d->pci->RomImage,(UINTN)d->pci->RomSize,0x10de,target->device)) {
         Sha256(d->pci->RomImage,(UINTN)d->pci->RomSize,hash);TextBytes(t,hash,32);
     } else TextPut(t,"null");
     TextPut(t,",\"source\":\"EFI_PCI_IO_PROTOCOL.RomImage; not a physical PROM dump\"}}");
@@ -146,7 +146,7 @@ static void EnumerateDisplays(EFI_BOOT_SERVICES *bs,TEXT *t) {
         d->location_valid=(BOOLEAN)(!EFI_ERROR(s)&&d->segment<=65535&&d->bus<=255&&d->device<32&&d->function<8);
         d->path=PathFor(bs,handles[i],&d->path_length,&d->multi);
         if(!d->location_valid||!d->path||d->multi) EnumerationComplete=FALSE;
-        if(Read16(config)==0x10de&&Read16(config+2)==0x2782) ++TargetCount;
+        if(TargetDevice(config)) ++TargetCount;
         if(ExactTarget(config,64)) ++ExactCount;
         if(!first) TextPut(t,",");first=FALSE;DisplayJson(t,d,bs);
     }
@@ -230,9 +230,9 @@ static void ConsolePath(TEXT *t,EFI_SYSTEM_TABLE *st,EFI_HANDLE h) {
 
 EFI_STATUS EFIAPI UefiMain(EFI_HANDLE image,EFI_SYSTEM_TABLE *st) {
     TEXT t;EFI_FILE_PROTOCOL *log=NULL;EFI_STATUS s,flush_status,close_status;UINTN size,mmio_attempts=0,index;CHAR16 filename[13];
-    DISPLAY *target=NULL;
+    DISPLAY *target=NULL;const PROBE_TARGET *profile=NULL;
     if(!st||!st->BootServices||!st->RuntimeServices||RelocationAnchor!=Report) return EFI_INVALID_PARAMETER;
-    Message(st,L"AD104 diagnostic v0.4.0 - no GPU writes or unlock.\r\n");
+    Message(st,L"Ada read-only diagnostic v0.6.0 - no GPU writes or unlock.\r\n");
     s=OpenLog(image,st,&log,filename);
     if(EFI_ERROR(s)||!log) {Message(st,L"USB path not confirmed, or log unavailable. Returning to firmware.\r\n");return EFI_ERROR(s)?s:EFI_DEVICE_ERROR;}
     TextInit(&t,Report,sizeof(Report));
@@ -250,6 +250,9 @@ EFI_STATUS EFIAPI UefiMain(EFI_HANDLE image,EFI_SYSTEM_TABLE *st) {
     TextPut(&t,",\"unique_expected_identity_observed\":");Bool(&t,(BOOLEAN)(EnumerationComplete&&TargetCount==1&&ExactCount==1));
     if(EnumerationComplete&&TargetCount==1&&ExactCount==1)
         for(index=0;index<DisplayCount;index++) if(ExactTarget(Displays[index].config,64)) target=&Displays[index];
+    if(target) profile=FindTarget(target->config,64);
+    TextPut(&t,",\"target_profile\":");
+    if(profile) {TextPut(&t,"\"");TextPut(&t,profile->name);TextPut(&t,"\"");} else TextPut(&t,"null");
     TextPut(&t,",\"register_snapshot\":");
     if(target) mmio_attempts=SampleRegisters(&t,target->pci,st->BootServices);
     else TextPut(&t,"{\"guard_passed\":false,\"reason\":\"no_unique_target\",\"read_attempts\":0,\"complete\":false}");
@@ -266,8 +269,8 @@ EFI_STATUS EFIAPI UefiMain(EFI_HANDLE image,EFI_SYSTEM_TABLE *st) {
     TextPut(&t,",\"mmio_reads\":");Bool(&t,(BOOLEAN)(mmio_attempts>0));
     /* Export only the already cached ROM, never read the physical ROM aperture. */
     TextPut(&t,",\"cached_rom_hex\":");
-    if(target&&target->pci->RomSize==150016&&
-        RomPcirValid(target->pci->RomImage,(UINTN)target->pci->RomSize,0x10de,0x2782))
+    if(profile&&CachedRomExportable(profile,target->pci->RomSize)&&
+        RomPcirValid(target->pci->RomImage,(UINTN)target->pci->RomSize,0x10de,profile->device))
         TextBytes(&t,target->pci->RomImage,(UINTN)target->pci->RomSize);
     else TextPut(&t,"null");
     TextPut(&t,",\"platform\":");SamplePlatform(&t,st,target?target->handle:NULL);

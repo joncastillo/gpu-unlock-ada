@@ -3,11 +3,24 @@ import argparse
 import json
 import re
 import hashlib
+import struct
 from pathlib import Path
+
+# Mirrors Targets in src/core.c. cached_rom None accepts any bounded export size.
+TARGETS = {
+    '0x2782': dict(name='msi-rtx4070ti-5132', subsystem=(0x1462, 0x5132), chip='0x194000a1', cached_rom=150016),
+    '0x2684': dict(name='asus-rtx4090-889a', subsystem=(0x1043, 0x889a), chip='0x192000a1', cached_rom=None),
+}
+CACHED_ROM_EXPORT_MAX = 1024 * 1024
+
+
+def subsystem_matches(display):
+    vendor, device = TARGETS[display['device_id']]['subsystem']
+    return display.get('subsystem_vendor') == f'0x{vendor:04x}' and display.get('subsystem_device') == f'0x{device:04x}'
 
 
 def analyze(data, build_id):
-    if data.get('schema') != 4 or data.get('probe_version') != '0.4.0':
+    if data.get('schema') != 4 or data.get('probe_version') not in ('0.4.0', '0.5.0', '0.6.0'):
         raise ValueError('Unsupported capture schema/version')
     if data.get('build_id') != build_id:
         raise ValueError('Capture build_id does not match the selected manifest')
@@ -18,10 +31,9 @@ def analyze(data, build_id):
     if not isinstance(displays, list) or len(displays) > 32:
         raise ValueError('Malformed display inventory')
     targets = [(i, d) for i, d in enumerate(displays)
-               if d.get('vendor') == '0x10de' and d.get('device_id') == '0x2782']
+               if d.get('vendor') == '0x10de' and d.get('device_id') in TARGETS]
     exact = [(i, d) for i, d in targets
-             if d.get('subsystem_vendor') == '0x1462' and d.get('subsystem_device') == '0x5132'
-             and d.get('exact_expected_identity') is True]
+             if subsystem_matches(d) and d.get('exact_expected_identity') is True]
     observed = len(targets) == len(exact) == 1 and data.get('pci_enumeration_complete') is True
     if data.get('target_id_count') != len(targets) or data.get('exact_identity_count') != len(exact):
         raise ValueError('Inconsistent target counts')
@@ -29,7 +41,7 @@ def analyze(data, build_id):
         raise ValueError('Inconsistent identity summary')
     result = dict(identity_observed=observed, target_count=len(targets), target_gops=0,
                   other_display_gops=0, topology_complete=data.get('gop_enumeration_complete') is True,
-                  rom_sha256=None, location=None, stable_fingerprint=None,
+                  rom_sha256=None, location=None, stable_fingerprint=None, target_profile=None,
                   hardware_support_validated=False, unlock_ready=False)
     snapshot=data.get('register_snapshot',{})
     attempts=snapshot.get('read_attempts')
@@ -114,12 +126,19 @@ def analyze(data, build_id):
     if not observed:
         return result
     index, target = exact[0]
+    profile = TARGETS[target['device_id']]
+    if data['probe_version'] != '0.4.0' and data.get('target_profile') != profile['name']:
+        raise ValueError('Capture profile does not match the target identity')
+    if result['register_snapshot_complete'] and samples[0]['value'] != profile['chip']:
+        raise ValueError('Chip identity does not match the target profile')
+    result['target_profile'] = profile['name']
     path = target.get('path', {})
     if target.get('location_valid') is not True or path.get('valid') is not True or path.get('multi_instance') is not False:
         raise ValueError('Target location or device path is incomplete')
     result['location'] = target['location']
     config = bytes.fromhex(target.get('config64', ''))
-    if len(config) != 64 or config[:4] != bytes.fromhex('de108227') or config[44:48] != bytes.fromhex('62143251'):
+    if (len(config) != 64 or config[:4] != struct.pack('<HH', 0x10de, int(target['device_id'], 16))
+            or config[44:48] != struct.pack('<HH', *profile['subsystem'])):
         raise ValueError('Config header does not match the declared target identity')
     if config[11] != 3 or config[14] & 0x7f:
         raise ValueError('Target is not a type-0 display controller')
@@ -129,7 +148,9 @@ def analyze(data, build_id):
     result['rom_sha256'] = digest
     cached_hex=data.get('cached_rom_hex')
     if cached_hex is not None:
-        if not isinstance(cached_hex,str) or len(cached_hex)!=150016*2:
+        expected=profile['cached_rom']
+        if (not isinstance(cached_hex,str) or len(cached_hex)%2 or len(cached_hex)>2*CACHED_ROM_EXPORT_MAX
+                or (expected is not None and len(cached_hex)!=expected*2)):
             raise ValueError('Unexpected cached ROM size')
         cached=bytes.fromhex(cached_hex)
         if hashlib.sha256(cached).hexdigest()!=digest:

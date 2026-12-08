@@ -22,8 +22,11 @@ static EFI_SYSTEM_TABLE St;
 static EFI_LOADED_IMAGE_PROTOCOL Loaded;
 static EFI_SIMPLE_FILE_SYSTEM_PROTOCOL Fs;
 static EFI_FILE_PROTOCOL Root,Directory,Log,Existing;
-static UINT8 Config[2][256],Rom[150016];
+static UINT8 Config[2][256],Rom[PROBE_CACHED_ROM_EXPORT_MAX+512];
 static UINT32 MockProm[0x100000/4];
+static UINT32 MockChip;
+static UINT64 MockBar0,MockBarLength;
+static UINTN MockBus;
 static BOOLEAN FailProm;
 static EFI_HANDLE Image=(EFI_HANDLE)(UINTN)100,Volume=(EFI_HANDLE)(UINTN)101;
 static unsigned Scenario,ConfigReads,BarReads,FileWrites,ExistingOpens,RootCloses,DirCloses,LogCloses;
@@ -51,17 +54,17 @@ static EFI_STATUS EFIAPI MemoryRead(EFI_PCI_IO_PROTOCOL *self,EFI_PCI_IO_PROTOCO
     CHECK(found);MemoryReads++;
     if(FailMemory&&MemoryReads==2) return EFI_DEVICE_ERROR;
     if(ChangeIdentity&&MemoryReads==1) Config[0][8]^=1;
-    *(UINT32 *)out=offset==0?0x194000a1u:0;
+    *(UINT32 *)out=offset==0?MockChip:0;
     return EFI_SUCCESS;
 }
 static EFI_STATUS EFIAPI Location(EFI_PCI_IO_PROTOCOL *self,UINTN *seg,UINTN *bus,UINTN *dev,UINTN *fun) {
     if(FailedLocation) return EFI_DEVICE_ERROR;
-    *seg=0;*bus=self==&MockPci[0]?1:0;*dev=self==&MockPci[0]?0:2;*fun=0;return EFI_SUCCESS;
+    *seg=0;*bus=self==&MockPci[0]?MockBus:0;*dev=self==&MockPci[0]?0:2;*fun=0;return EFI_SUCCESS;
 }
 static EFI_STATUS EFIAPI Bar(EFI_PCI_IO_PROTOCOL *self,UINT8 index,UINT64 *supports,VOID **resources) {
-    UINT8 *p; (void)self;CHECK(index<6);BarReads++;*supports=0;
-    p=calloc(1,46);CHECK(p!=NULL);p[0]=0x8a;p[1]=43;p[3]=0;p[17]=0x80;p[41]=1;
-    p[22]=0xff;p[23]=0xff;p[24]=0xff;p[25]=0x80;
+    UINT8 *p; UINT64 maximum=MockBar0+MockBarLength-1; (void)self;CHECK(index<6);BarReads++;*supports=0;
+    p=calloc(1,46);CHECK(p!=NULL);p[0]=0x8a;p[1]=43;p[3]=0;
+    memcpy(p+14,&MockBar0,8);memcpy(p+22,&maximum,8);memcpy(p+38,&MockBarLength,8);
     if(CorruptResource) p[3]=1;
     *resources=p;return EFI_SUCCESS;
 }
@@ -140,7 +143,7 @@ static void Setup(unsigned scenario) {
     if(scenario==1) Config[0][46]^=1;
     if(scenario==3) Config[0][2]=0x05,Config[0][3]=0x27;
     for(i=0;i<2;i++) {MockPci[i].Pci.Read=ConfigRead;MockPci[i].GetLocation=Location;MockPci[i].GetBarAttributes=Bar;MockGop[i].Mode=&GopMode;}
-    MockPci[0].RomImage=Rom;MockPci[0].RomSize=sizeof(Rom);
+    MockPci[0].RomImage=Rom;MockPci[0].RomSize=150016;
     MockPci[0].Mem.Read=MemoryRead;
     GopMode.Info=&GopInfo;GopMode.SizeOfInfo=sizeof(GopInfo);GopInfo.HorizontalResolution=1920;GopInfo.VerticalResolution=1080;
     Bs.HandleProtocol=Handle;Bs.LocateHandleBuffer=Locate;Bs.FreePool=PoolFree;Bs.Stall=Stall;
@@ -152,6 +155,14 @@ static void Setup(unsigned scenario) {
     FailedConfig=FailedLocation=FailedLog=ShortWrite=FailedFlush=ExistingFirst=NonUsb=FALSE;
     MemoryReads=0;FailMemory=CorruptResource=ChangeIdentity=FALSE;
     memset(MockProm,0,sizeof(MockProm));MockProm[0]=0xaa55;FailProm=FALSE;
+    MockChip=0x194000a1u;MockBar0=0x80000000u;MockBarLength=0x01000000u;MockBus=1;
+}
+/* The ASUS RTX 4090 profile, at the BAR0 Windows reports for it. */
+static void Setup4090(void) {
+    Setup(0);
+    Config[0][2]=0x84;Config[0][3]=0x26;Rom[0x46]=0x84;Rom[0x47]=0x26;
+    Config[0][44]=0x43;Config[0][45]=0x10;Config[0][46]=0x9a;Config[0][47]=0x88;
+    Config[0][19]=0x76;MockBar0=0x76000000u;MockChip=0x192000a1u;MockPci[0].RomSize=131072;
 }
 static void TestCore(void) {
     UINT8 digest[32],bad[64],million[1000];CHAR8 buf[67];TEXT t;UINTN n;BOOLEAN multi;unsigned i;
@@ -235,4 +246,49 @@ static void TestProm(void) {
     Setup(0);FailProm=TRUE;TextInit(&t,buffer,sizeof(buffer));
     CHECK(SampleProm(&t,&MockPci[0],&Bs)==4&&strstr(buffer,"\"hex\":null")&&strstr(buffer,"\"complete\":false"));
 }
-int main(void) {TestCore();TestApplication();TestSampler();TestProm();printf("PASS: %u checks; full EFI application executed against host mocks; no GPU hardware accessed.\n",Checks);return 0;}
+#define REFUSED() do {TextInit(&t,buffer,sizeof(buffer));CHECK(SampleRegisters(&t,&MockPci[0],&Bs)==0&&MemoryReads==0);\
+    TextInit(&t,buffer,sizeof(buffer));CHECK(SampleProm(&t,&MockPci[0],&Bs)==0&&MemoryReads==0);} while(0)
+static void Test4090(void) {
+    static CHAR8 buffer[3*1024*1024];TEXT t;
+    Setup4090();CHECK(UefiMain(Image,&St)==EFI_SUCCESS);
+    CHECK(strstr(Written,"\"unique_expected_identity_observed\":true"));
+    CHECK(strstr(Written,"\"target_profile\":\"asus-rtx4090-889a\""));
+    CHECK(strstr(Written,"\"gpu_writes\":false")&&strstr(Written,"\"unlock_attempted\":false"));
+    CHECK(MemoryReads==25&&!strstr(Written,"\"cached_rom_hex\":null"));
+    {FILE *f=fopen("build/host-capture-4090.json","wb");CHECK(f!=NULL);CHECK(fwrite(Written,1,strlen(Written),f)==strlen(Written));CHECK(fclose(f)==0);}
+    /* Each identity and location guard still refuses before any BAR0 read. */
+    Setup4090();Config[0][46]^=1;REFUSED();
+    Setup4090();Config[0][44]=0x62;Config[0][45]=0x14;Config[0][46]=0x32;Config[0][47]=0x51;REFUSED();
+    Setup4090();Config[0][8]=0xa2;REFUSED();
+    Setup4090();Config[0][4]=7;REFUSED();
+    Setup4090();MockBus=2;REFUSED();
+    Setup4090();Config[0][19]=0;REFUSED();
+    Setup4090();Config[0][16]=8;REFUSED();
+    Setup4090();MockBarLength=0x02000000u;REFUSED();
+    Setup4090();MockBar0=0x77000000u;REFUSED();
+    Setup4090();CorruptResource=TRUE;REFUSED();
+    /* The unpinned BAR0 is this profile's only: MSI keeps its captured base. */
+    Setup(0);Config[0][19]=0x76;MockBar0=0x76000000u;REFUSED();
+    /* A chip that disagrees with the profile stops the PROM read, both ways. */
+    Setup4090();MockChip=0x194000a1u;TextInit(&t,buffer,sizeof(buffer));
+    CHECK(SampleProm(&t,&MockPci[0],&Bs)==1&&strstr(buffer,"\"unexpected_chip_for_prom\""));
+    Setup(0);MockChip=0x192000a1u;TextInit(&t,buffer,sizeof(buffer));
+    CHECK(SampleProm(&t,&MockPci[0],&Bs)==1&&strstr(buffer,"\"unexpected_chip_for_prom\""));
+    /* Two candidates are ambiguous, even when they are different profiles. */
+    Setup4090();memcpy(Config[1],Config[0],64);CHECK(UefiMain(Image,&St)==EFI_SUCCESS);
+    CHECK(strstr(Written,"\"unique_expected_identity_observed\":false"));
+    CHECK(strstr(Written,"\"target_profile\":null")&&MemoryReads==0);
+    Setup(0);memcpy(Config[1],Config[0],64);Config[1][2]=0x84;Config[1][3]=0x26;
+    Config[1][44]=0x43;Config[1][45]=0x10;Config[1][46]=0x9a;Config[1][47]=0x88;
+    CHECK(UefiMain(Image,&St)==EFI_SUCCESS);CHECK(strstr(Written,"\"target_id_count\":2")&&MemoryReads==0);
+    /* Cached ROM export stays bounded and tied to the profile's device ID. */
+    Setup4090();MockPci[0].RomSize=PROBE_CACHED_ROM_EXPORT_MAX;CHECK(UefiMain(Image,&St)==EFI_SUCCESS);
+    CHECK(!strstr(Written,"\"cached_rom_hex\":null"));
+    Setup4090();MockPci[0].RomSize=PROBE_CACHED_ROM_EXPORT_MAX+1;CHECK(UefiMain(Image,&St)==EFI_SUCCESS);
+    CHECK(strstr(Written,"\"cached_rom_hex\":null"));
+    Setup4090();Rom[0x46]=0x82;Rom[0x47]=0x27;CHECK(UefiMain(Image,&St)==EFI_SUCCESS);
+    CHECK(strstr(Written,"\"cached_rom_hex\":null"));
+    Setup(0);MockPci[0].RomSize=131072;CHECK(UefiMain(Image,&St)==EFI_SUCCESS);
+    CHECK(strstr(Written,"\"cached_rom_hex\":null"));
+}
+int main(void) {TestCore();TestApplication();TestSampler();TestProm();Test4090();printf("PASS: %u checks; full EFI application executed against host mocks; no GPU hardware accessed.\n",Checks);return 0;}

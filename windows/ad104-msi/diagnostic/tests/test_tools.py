@@ -83,6 +83,37 @@ class ToolTests(unittest.TestCase):
         changed=copy.deepcopy(data);changed['physical_prom']['hex']='00'+changed['physical_prom']['hex'][2:]
         with self.assertRaises(ValueError):
             analyze.analyze(changed,data['build_id'])
+    def test_rtx4090_capture_is_inventory_only(self):
+        data=json.loads((ROOT/'build/host-capture-4090.json').read_text())
+        result=analyze.analyze(data,data['build_id'])
+        self.assertTrue(result['identity_observed'])
+        self.assertEqual(result['target_profile'],'asus-rtx4090-889a')
+        self.assertFalse(result['unlock_ready'])
+        self.assertFalse(result['hardware_support_validated'])
+        self.assertTrue(result['register_snapshot_complete'])
+        self.assertTrue(result['physical_prom_complete'])
+        self.assertEqual(len(data['cached_rom_hex']),262144)
+
+    def test_rtx4090_capture_rejects_mutations(self):
+        data=json.loads((ROOT/'build/host-capture-4090.json').read_text())
+        changed=copy.deepcopy(data);changed['target_profile']='msi-rtx4070ti-5132'
+        with self.assertRaises(ValueError):
+            analyze.analyze(changed,data['build_id'])
+        changed=copy.deepcopy(data)
+        changed['register_snapshot']['samples'][0]['value']='0x194000a1'
+        changed['register_snapshot']['final_chip']='0x194000a1'
+        with self.assertRaises(ValueError):
+            analyze.analyze(changed,data['build_id'])
+        changed=copy.deepcopy(data);changed['display_devices'][0]['subsystem_device']='0x889b'
+        with self.assertRaises(ValueError):
+            analyze.analyze(changed,data['build_id'])
+        changed=copy.deepcopy(data);changed['display_devices'][0]['config64']='00'*64
+        with self.assertRaises(ValueError):
+            analyze.analyze(changed,data['build_id'])
+        changed=copy.deepcopy(data);changed['cached_rom_hex']+='00'*(1024*1024)
+        with self.assertRaises(ValueError):
+            analyze.analyze(changed,data['build_id'])
+
     def test_driver_code_hash(self):
         import hashlib
         data=json.loads((ROOT/'build/host-capture.json').read_text())

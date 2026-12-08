@@ -11,8 +11,8 @@ static unsigned Checks,Mode;
 static UINT8 Pe[4096],Parent[]={1,1,6,0,0,1,0x7f,0xff,4,0};
 static UINT8 Child[]={1,1,6,0,0,1,2,3,8,0,0,0,0,0,0x7f,0xff,4,0};
 static EFI_GUID DriverGuid=EFI_DRIVER_BINDING_PROTOCOL_GUID,LoadedGuid=EFI_LOADED_IMAGE_PROTOCOL_GUID,PathGuid=EFI_DEVICE_PATH_PROTOCOL_GUID,DummyGuid={1,2,3,{4}};
-static EFI_DRIVER_BINDING_PROTOCOL Binding;
-static EFI_LOADED_IMAGE_PROTOCOL Image;
+static EFI_DRIVER_BINDING_PROTOCOL Binding[2];
+static EFI_LOADED_IMAGE_PROTOCOL Image[2];
 static EFI_HANDLE H(UINTN n){return (EFI_HANDLE)n;}
 static VOID Put16(UINTN at,UINT16 v){Pe[at]=(UINT8)v;Pe[at+1]=(UINT8)(v>>8);}
 static VOID Put32(UINTN at,UINT32 v){for(unsigned i=0;i<4;i++)Pe[at+i]=(UINT8)(v>>(8*i));}
@@ -24,16 +24,16 @@ static VOID SetupPe(VOID) {
 }
 static EFI_STATUS EFIAPI Free(VOID *p){free(p);return EFI_SUCCESS;}
 static EFI_STATUS EFIAPI Locate(EFI_LOCATE_SEARCH_TYPE kind,EFI_GUID *guid,VOID *key,UINTN *n,EFI_HANDLE **out) {
-    CHECK(kind==AllHandles&&!guid&&!key);*n=Mode==1?4097:4;
-    *out=malloc(4*sizeof(EFI_HANDLE));CHECK(*out);
-    for(UINTN i=0;i<4;i++)(*out)[i]=H(i+1);return EFI_SUCCESS;
+    CHECK(kind==AllHandles&&!guid&&!key);*n=Mode==1?4097:6;
+    *out=malloc(6*sizeof(EFI_HANDLE));CHECK(*out);
+    for(UINTN i=0;i<6;i++)(*out)[i]=H(i+1);return EFI_SUCCESS;
 }
 static EFI_STATUS EFIAPI Handle(EFI_HANDLE h,EFI_GUID *guid,VOID **out) {
     *out=NULL;
     if(BytesEqual(guid,&PathGuid,16)) {
         if(h==H(1))*out=Parent;else if(h==H(2))*out=Child;
-    } else if(h==H(3)&&BytesEqual(guid,&DriverGuid,16))*out=&Binding;
-    else if(h==H(3)&&BytesEqual(guid,&LoadedGuid,16))*out=&Image;
+    } else if((h==H(3)||h==H(6))&&BytesEqual(guid,&DriverGuid,16))*out=&Binding[h==H(3)?0:1];
+    else if((h==H(3)||h==H(6))&&BytesEqual(guid,&LoadedGuid,16))*out=&Image[h==H(3)?0:1];
     return *out?EFI_SUCCESS:EFI_UNSUPPORTED;
 }
 static EFI_STATUS EFIAPI Protocols(EFI_HANDLE h,EFI_GUID ***out,UINTN *n) {
@@ -43,10 +43,15 @@ static EFI_STATUS EFIAPI Opens(EFI_HANDLE h,EFI_GUID *guid,EFI_OPEN_PROTOCOL_INF
     CHECK(BytesEqual(guid,&DummyGuid,16));*n=0;*out=NULL;
     if(Mode==3)return EFI_DEVICE_ERROR;
     if(h==H(1)||h==H(2)) {
-        *n=h==H(1)?2:1;*out=calloc(*n,sizeof(**out));CHECK(*out);
+        *n=2;*out=calloc(*n,sizeof(**out));CHECK(*out);
         (*out)[0].AgentHandle=H(3);(*out)[0].ControllerHandle=h;
         (*out)[0].Attributes=EFI_OPEN_PROTOCOL_BY_DRIVER;(*out)[0].OpenCount=1;
-        if(*n==2){(*out)[1]=(*out)[0];(*out)[1].ControllerHandle=H(2);(*out)[1].Attributes=EFI_OPEN_PROTOCOL_BY_CHILD_CONTROLLER;}
+        (*out)[1]=(*out)[0];(*out)[1].ControllerHandle=h==H(1)?H(2):H(5);
+        (*out)[1].Attributes=EFI_OPEN_PROTOCOL_BY_CHILD_CONTROLLER;
+    } else if(h==H(5)) {
+        *n=1;*out=calloc(1,sizeof(**out));CHECK(*out);
+        (*out)[0].AgentHandle=H(6);(*out)[0].ControllerHandle=H(5);
+        (*out)[0].Attributes=EFI_OPEN_PROTOCOL_BY_DRIVER;(*out)[0].OpenCount=1;
     }
     return EFI_SUCCESS;
 }
@@ -63,16 +68,20 @@ static void TestGraph(void) {
     static CHAR8 data[65536];TEXT t;EFI_BOOT_SERVICES bs;EFI_SYSTEM_TABLE st;
     memset(&bs,0,sizeof(bs));memset(&st,0,sizeof(st));st.BootServices=&bs;
     TextInit(&t,data,sizeof(data));SamplePlatform(&t,&st,H(1));CHECK(strstr(data,"\"available\":false"));
-    SetupPe();memset(&Binding,0,sizeof(Binding));memset(&Image,0,sizeof(Image));
-    Binding.DriverBindingHandle=Binding.ImageHandle=H(3);Binding.Version=0x6000b;
-    Binding.Stop=(EFI_DRIVER_BINDING_STOP)(UINTN)(Pe+0x208);Image.ImageBase=Pe;Image.ImageSize=sizeof(Pe);
-    Image.ImageCodeType=EfiBootServicesCode;Image.DeviceHandle=H(1);Image.FilePath=(EFI_DEVICE_PATH_PROTOCOL *)Parent;
+    SetupPe();memset(Binding,0,sizeof(Binding));memset(Image,0,sizeof(Image));
+    Binding[0].DriverBindingHandle=Binding[0].ImageHandle=H(3);Binding[0].Version=0x6000b;
+    Binding[0].Stop=(EFI_DRIVER_BINDING_STOP)(UINTN)(Pe+0x208);Image[0].ImageBase=Pe;Image[0].ImageSize=sizeof(Pe);
+    Image[0].ImageCodeType=EfiBootServicesCode;Image[0].DeviceHandle=H(1);Image[0].FilePath=(EFI_DEVICE_PATH_PROTOCOL *)Parent;
+    Binding[1].DriverBindingHandle=Binding[1].ImageHandle=H(6);Binding[1].Version=0x11;
+    Binding[1].Stop=(EFI_DRIVER_BINDING_STOP)(UINTN)(Pe+0x20c);Image[1]=Image[0];
+    Image[1].DeviceHandle=H(5);Image[1].FilePath=(EFI_DEVICE_PATH_PROTOCOL *)Child;
     bs.LocateHandleBuffer=Locate;bs.HandleProtocol=Handle;bs.FreePool=Free;bs.ProtocolsPerHandle=Protocols;bs.OpenProtocolInformation=Opens;
     for(Mode=0;Mode<4;Mode++) {
         TextInit(&t,data,sizeof(data));SamplePlatform(&t,&st,H(1));CHECK(!t.failed);
         if(!Mode) {
-            CHECK(strstr(data,"\"complete\":true")&&strstr(data,"\"edge_count\":3"));
-            CHECK(strstr(data,"\"stop_rva\":\"0x0000000000000208\"")&&strstr(data,"\"hex\":\"000102030405060708090a0b0c0d0e0f\""));
+            CHECK(strstr(data,"\"complete\":true")&&strstr(data,"\"edge_count\":5"));
+            CHECK(strstr(data,"\"related_handle_count\":3")&&strstr(data,"\"stop_rva\":\"0x0000000000000208\""));
+            CHECK(strstr(data,"\"stop_rva\":\"0x000000000000020c\"")&&strstr(data,"\"hex\":\"000102030405060708090a0b0c0d0e0f\""));
             CHECK(strstr(data,"\"release_authorized\":false"));
         } else CHECK(strstr(data,"\"complete\":false"));
     }

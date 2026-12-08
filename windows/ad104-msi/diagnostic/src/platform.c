@@ -15,6 +15,12 @@ static EFI_GUID PathId=EFI_DEVICE_PATH_PROTOCOL_GUID;
 static EFI_GUID DriverId=EFI_DRIVER_BINDING_PROTOCOL_GUID;
 static EFI_GUID ImageId=EFI_LOADED_IMAGE_PROTOCOL_GUID;
 static EFI_HANDLE Agents[MAX_AGENTS];
+typedef struct {
+    EFI_HANDLE handle,agent,controller;
+    UINT32 attributes;
+} OBSERVED_EDGE;
+static OBSERVED_EDGE Observed[MAX_EDGES];
+static BOOLEAN Related[MAX_HANDLES];
 
 static BOOLEAN Range(UINTN n,UINTN at,UINTN size) {return at<=n&&size<=n-at;}
 BOOLEAN LoadedCodeView(const UINT8 *p,UINTN n,CODE_VIEW *out) {
@@ -98,7 +104,7 @@ static void Driver(TEXT *t,EFI_BOOT_SERVICES *bs,EFI_HANDLE agent,EFI_HANDLE *ha
 }
 void SamplePlatform(TEXT *t,EFI_SYSTEM_TABLE *st,EFI_HANDLE target) {
     EFI_BOOT_SERVICES *bs=st?st->BootServices:NULL;EFI_HANDLE *handles=NULL;UINTN count=0,i,edges=0,agents=0,budget=CODE_BUDGET;
-    UINTN target_n=0;UINT8 *target_path;BOOLEAN complete=TRUE,first=TRUE;EFI_STATUS status;
+    UINTN target_n=0,related_count=0;UINT8 *target_path;BOOLEAN complete=TRUE,first=TRUE;EFI_STATUS status;
     if(!bs||!target||!bs->LocateHandleBuffer||!bs->HandleProtocol||!bs->FreePool||
        !bs->ProtocolsPerHandle||!bs->OpenProtocolInformation) {TextPut(t,"{\"available\":false,\"complete\":false}");return;}
     target_path=Path(bs,target,&target_n);
@@ -113,9 +119,11 @@ void SamplePlatform(TEXT *t,EFI_SYSTEM_TABLE *st,EFI_HANDLE target) {
     TextPut(t,",\"conin\":");HandleId(t,handles,count,st->ConsoleInHandle);
     TextPut(t,",\"stderr\":");HandleId(t,handles,count,st->StandardErrorHandle);
     TextPut(t,",\"handles\":[");
+    for(i=0;i<MAX_HANDLES;i++)Related[i]=FALSE;
     for(i=0;i<count;i++) {
         UINTN len=0,n=0,j;UINT8 *path=Path(bs,handles[i],&len);EFI_GUID **protocols=NULL;
         BOOLEAN related=(BOOLEAN)(handles[i]==target||(path&&DpParent(target_path,target_n,path,len)));
+        Related[i]=related;
         if(i)TextPut(t,",");TextPut(t,"{\"id\":");TextDec(t,i);TextPut(t,",\"gpu_descendant\":");TextPut(t,related?"true":"false");
         TextPut(t,",\"path\":");if(path)TextBytes(t,path,len);else TextPut(t,"null");
         status=bs->ProtocolsPerHandle(handles[i],&protocols,&n);
@@ -129,22 +137,49 @@ void SamplePlatform(TEXT *t,EFI_SYSTEM_TABLE *st,EFI_HANDLE target) {
             for(k=0;k<entries;k++) {
                 UINT32 attr=info[k].Attributes;
                 if(attr==EFI_OPEN_PROTOCOL_BY_HANDLE_PROTOCOL||attr==EFI_OPEN_PROTOCOL_GET_PROTOCOL||attr==EFI_OPEN_PROTOCOL_TEST_PROTOCOL)continue;
-                if(edges>=MAX_EDGES){complete=FALSE;break;}edges++;
+                if(edges>=MAX_EDGES){complete=FALSE;break;}
+                Observed[edges].handle=handles[i];
+                Observed[edges].agent=info[k].AgentHandle;
+                Observed[edges].controller=info[k].ControllerHandle;
+                Observed[edges].attributes=attr;
+                edges++;
                 if(!first)TextPut(t,",");first=FALSE;
                 TextPut(t,"{\"protocol\":");TextBytes(t,(UINT8 *)protocols[j],16);
                 TextPut(t,",\"agent\":");HandleId(t,handles,count,info[k].AgentHandle);
                 TextPut(t,",\"controller\":");HandleId(t,handles,count,info[k].ControllerHandle);
                 TextPut(t,",\"attributes\":");TextHex(t,attr,8);TextPut(t,",\"count\":");TextDec(t,info[k].OpenCount);TextPut(t,"}");
-                if(related&&info[k].AgentHandle&&Index(Agents,agents,info[k].AgentHandle)==MAX_UINTN) {
-                    if(agents<MAX_AGENTS)Agents[agents++]=info[k].AgentHandle;else complete=FALSE;
-                }
             }
             if(info&&EFI_ERROR(bs->FreePool(info)))complete=FALSE;
         }
         if(protocols&&EFI_ERROR(bs->FreePool(protocols)))complete=FALSE;
         TextPut(t,"]}");
     }
-    TextPut(t,"],\"gpu_agents\":[");
+    /* Display children may omit a device path. Follow only explicit child
+     * controller relationships from the target path, then capture every
+     * driver consuming a handle in that bounded closure. Observation never
+     * authorizes a release or invokes a driver callback. */
+    for(i=0;i<count;i++) {
+        BOOLEAN changed=FALSE;UINTN j;
+        for(j=0;j<edges;j++) {
+            UINTN parent=Index(handles,count,Observed[j].handle);
+            UINTN child=Index(handles,count,Observed[j].controller);
+            if(parent!=MAX_UINTN&&child!=MAX_UINTN&&Related[parent]&&!Related[child]&&
+               Observed[j].attributes==EFI_OPEN_PROTOCOL_BY_CHILD_CONTROLLER) {
+                Related[child]=TRUE;changed=TRUE;
+            }
+        }
+        if(!changed)break;
+    }
+    for(i=0;i<count;i++)if(Related[i])related_count++;
+    for(i=0;i<edges;i++) {
+        UINTN owner=Index(handles,count,Observed[i].handle);
+        if(owner!=MAX_UINTN&&Related[owner]&&Observed[i].agent&&
+           Index(Agents,agents,Observed[i].agent)==MAX_UINTN) {
+            if(agents<MAX_AGENTS)Agents[agents++]=Observed[i].agent;else complete=FALSE;
+        }
+    }
+    TextPut(t,"],\"related_handle_count\":");TextDec(t,related_count);
+    TextPut(t,",\"gpu_agents\":[");
     for(i=0;i<agents;i++){if(i)TextPut(t,",");Driver(t,bs,Agents[i],handles,count,&budget);}
     TextPut(t,"],\"edge_count\":");TextDec(t,edges);
     TextPut(t,",\"complete\":");TextPut(t,complete?"true":"false");

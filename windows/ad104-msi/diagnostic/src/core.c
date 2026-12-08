@@ -71,9 +71,29 @@ BOOLEAN DpHasUsb(const UINT8 *path, UINTN length) {
     }
     return FALSE;
 }
-BOOLEAN ExactTarget(const UINT8 *c, UINTN length) {
-    return (BOOLEAN)(length>=64 && Read16(c)==0x10de && Read16(c+2)==0x2782 &&
-        (c[14]&0x7f)==0 && c[11]==3 && Read16(c+44)==0x1462 && Read16(c+46)==0x5132);
+/* Exact boards only. An entry here permits read-only capture, never an unlock. */
+static const PROBE_TARGET Targets[]={
+    {"msi-rtx4070ti-5132",0x2782,0x1462,0x5132,0x194000a1u,0x80000000u,150016u},
+    {"asus-rtx4090-889a",0x2684,0x1043,0x889a,0x192000a1u,0,0}
+};
+BOOLEAN TargetDevice(const UINT8 *c) {
+    UINTN i;
+    if(Read16(c)!=0x10de) return FALSE;
+    for(i=0;i<sizeof(Targets)/sizeof(Targets[0]);i++)
+        if(Read16(c+2)==Targets[i].device) return TRUE;
+    return FALSE;
+}
+const PROBE_TARGET *FindTarget(const UINT8 *c, UINTN length) {
+    UINTN i;
+    if(length<64 || Read16(c)!=0x10de || (c[14]&0x7f)!=0 || c[11]!=3) return NULL;
+    for(i=0;i<sizeof(Targets)/sizeof(Targets[0]);i++)
+        if(Read16(c+2)==Targets[i].device && Read16(c+44)==Targets[i].subsystem_vendor &&
+            Read16(c+46)==Targets[i].subsystem_device) return &Targets[i];
+    return NULL;
+}
+BOOLEAN ExactTarget(const UINT8 *c, UINTN length) {return (BOOLEAN)(FindTarget(c,length)!=NULL);}
+BOOLEAN CachedRomExportable(const PROBE_TARGET *target, UINT64 size) {
+    return (BOOLEAN)(target->cached_rom_bytes?size==target->cached_rom_bytes:size<=PROBE_CACHED_ROM_EXPORT_MAX);
 }
 BOOLEAN RomPcirValid(const UINT8 *rom, UINTN size, UINT16 vendor, UINT16 device) {
     UINTN off=0,image_len,pcir,images=0; UINT8 indicator;

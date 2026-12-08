@@ -31,28 +31,35 @@ static void FailureCount(TEXT *t,const CHAR8 *reason,UINTN attempts) {
     TextPut(t,"\",\"read_attempts\":");TextDec(t,attempts);TextPut(t,",\"complete\":false}");
 }
 static void Failure(TEXT *t,const CHAR8 *reason) {FailureCount(t,reason,0);}
-static const CHAR8 *CaptureGuard(EFI_PCI_IO_PROTOCOL *pci,EFI_BOOT_SERVICES *bs,UINT32 words[16]) {
+static const CHAR8 *CaptureGuard(EFI_PCI_IO_PROTOCOL *pci,EFI_BOOT_SERVICES *bs,UINT32 words[16],const PROBE_TARGET **target) {
     EFI_STATUS status;UINT8 *config=(UINT8 *)words;UINTN segment=0,bus=0,device=0,function=0;
-    UINT64 supports=0,length=0;VOID *resource=NULL;BOOLEAN ok;
+    UINT64 supports=0,length=0;VOID *resource=NULL;BOOLEAN ok;UINT32 bar0;const PROBE_TARGET *found;
+    *target=NULL;
     if(!pci||!pci->Pci.Read||!pci->Mem.Read||!pci->GetLocation||!pci->GetBarAttributes||!bs||!bs->FreePool) return "missing_protocol";
     status=pci->Pci.Read(pci,EfiPciIoWidthUint32,0,16,words);
-    if(EFI_ERROR(status)||!ExactTarget(config,64)||config[8]!=0xa1) return "identity_or_revision";
+    if(EFI_ERROR(status)) return "identity_or_revision";
+    found=FindTarget(config,64);
+    if(!found||config[8]!=0xa1) return "identity_or_revision";
     /* The diagnostic never enables memory decoding or bus mastering itself. */
     if((Read16(config+4)&6)!=2) return "memory_decode_or_bus_master_state";
     status=pci->GetLocation(pci,&segment,&bus,&device,&function);
     if(EFI_ERROR(status)||segment!=0||bus!=1||device!=0||function!=0) return "unexpected_pci_location";
-    if(Read32(config+16)!=0x80000000u) return "bar0_relocated_or_invalid";
+    /* An unpinned profile accepts a firmware-assigned base only as a 32-bit
+     * non-prefetchable memory BAR that the descriptor below also confirms. */
+    bar0=Read32(config+16);
+    if(found->bar0?bar0!=found->bar0:(bar0==0||(bar0&0xf)!=0)) return "bar0_relocated_or_invalid";
     status=pci->GetBarAttributes(pci,0,&supports,&resource);
-    ok=(BOOLEAN)(!EFI_ERROR(status)&&ResourceMatches(resource,Read32(config+16),0x80000000,&length)&&length==0x01000000);
+    ok=(BOOLEAN)(!EFI_ERROR(status)&&ResourceMatches(resource,bar0,bar0,&length)&&length==0x01000000);
     if(resource) bs->FreePool(resource);
     if(!ok) return "bar0_descriptor_mismatch";
+    *target=found;
     return NULL;
 }
 UINTN SampleRegisters(TEXT *t,EFI_PCI_IO_PROTOCOL *pci,EFI_BOOT_SERVICES *bs) {
     UINT32 words[16],after[16],values[22],last_chip=0;
     EFI_STATUS statuses[22],status;UINTN i,attempts=0,completed=0;
-    UINT64 length=0x01000000;BOOLEAN complete=TRUE,identity_stable=FALSE;
-    const CHAR8 *reason=CaptureGuard(pci,bs,words);
+    UINT64 length=0x01000000;BOOLEAN complete=TRUE,identity_stable=FALSE;const PROBE_TARGET *target;
+    const CHAR8 *reason=CaptureGuard(pci,bs,words,&target);
     if(reason) {Failure(t,reason);return 0;}
     TextPut(t,"{\"guard_passed\":true,\"bar0_length\":");TextHex(t,length,16);
     TextPut(t,",\"samples\":[");
@@ -93,11 +100,11 @@ UINTN SampleRegisters(TEXT *t,EFI_PCI_IO_PROTOCOL *pci,EFI_BOOT_SERVICES *bs) {
 static UINT32 PromWords[PROM_BYTES/4];
 UINTN SampleProm(TEXT *t,EFI_PCI_IO_PROTOCOL *pci,EFI_BOOT_SERVICES *bs) {
     UINT32 words[16],after[16],chip=0,final_chip=0,signature=0;UINTN attempts=0,offset;
-    EFI_STATUS status;BOOLEAN ok=TRUE,stable=FALSE;UINT8 hash[32];
-    const CHAR8 *reason=CaptureGuard(pci,bs,words);
+    EFI_STATUS status;BOOLEAN ok=TRUE,stable=FALSE;UINT8 hash[32];const PROBE_TARGET *target;
+    const CHAR8 *reason=CaptureGuard(pci,bs,words,&target);
     if(reason) {Failure(t,reason);return 0;}
     attempts++;status=pci->Mem.Read(pci,EfiPciIoWidthUint32,0,0,1,&chip);
-    if(EFI_ERROR(status)||chip!=0x194000a1u) {FailureCount(t,"unexpected_chip_for_prom",attempts);return attempts;}
+    if(EFI_ERROR(status)||chip!=target->chip) {FailureCount(t,"unexpected_chip_for_prom",attempts);return attempts;}
     attempts++;status=pci->Mem.Read(pci,EfiPciIoWidthUint32,0,PROM_START,1,&signature);
     if(EFI_ERROR(status)||(signature&0xffff)!=0xaa55) {FailureCount(t,"prom_signature_unavailable",attempts);return attempts;}
     for(offset=0;offset<PROM_BYTES;offset+=4096) {
