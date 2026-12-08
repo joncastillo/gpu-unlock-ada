@@ -91,6 +91,32 @@ profile; it does **not** add AD104 admission to the Linux module. See the
 binaries or automatic boot installer are distributed. Contribution by **Latence.app**;
 original upstream credits and licences are retained.
 
+### ASUS RTX 4090 Windows setup
+
+The same UEFI approach, ported to one ASUS system (`windows/ad104-msi/asus_*.c`,
+`Build-Asus-Canary.ps1`, `Build-Asus-Unlock.ps1`):
+
+| Part | Details |
+|---|---|
+| Motherboard | ASUS ROG Strix Z790-I Gaming WiFi, BIOS 3301 |
+| GPU | ASUS ROG Strix RTX 4090 (`10de:2684`, subsystem `1043:889a`), VBIOS 95.02.3c.00.67 |
+| CPU | Intel Core i9-14900K |
+| Link | PCIe riser rated for Gen3, so the slot is set to Gen3 in the BIOS |
+
+Before booting it: turn Secure Boot off and turn GPU ECC off (`nvidia-smi -e 0`,
+then restart). With ECC on, the card reports less memory and the unlocker
+refuses to run.
+
+The unlock was confirmed on 2026-11-05 on an earlier BIOS, with driver 610.88.
+Best mma_bench results afterwards: FP16/FP32 326.2, BF16/FP32 317.1,
+FP8 633.3 and INT8 638.2 TFLOPS. BIOS 3301 changed one firmware display driver,
+so the profile was re-pinned. The release canary passes on 3301; the unlock
+itself has not been re-run on it yet.
+
+The build needs two things that are not in the repository: two probe captures
+from your own machine, and `local/asus_boot_profile.h` with your Windows ESP
+partition GUID. The profile matches this exact board and card only.
+
 ## Supported targets
 
 The module selects the AD102 firmware and payload automatically for RTX 4090
