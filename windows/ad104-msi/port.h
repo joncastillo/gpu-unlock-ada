@@ -4,10 +4,17 @@
 #include <Protocol/DevicePath.h>
 #include <stddef.h>
 
+#ifdef GU_ASUS_AD102_PROFILE
+#define GU_BOARD_ID 0x268410deU
+#define GU_BOARD_SUBSYSTEM 0x889a1043U
+#define GU_BAR0_BASE 0x76000000ULL
+#define GU_DEVICE_MEMORY_SIZE 0x5ff4U
+#else
 #define GU_BOARD_ID 0x278210deU
 #define GU_BOARD_SUBSYSTEM 0x51321462U
 #define GU_BAR0_BASE 0x80000000ULL
 #define GU_DEVICE_MEMORY_SIZE 0x2ffaU
+#endif
 /* The default artifact is read-only. Legacy host containment tests are never
    a production enable switch; experimental firmware requires its own define. */
 #if defined(GU_AD104_HOST_TEST) && __STDC_HOSTED__ != 1
@@ -27,7 +34,7 @@
 #define GU_STOCK_PROFILE_NAME "observed03000062"
 #elif defined(GU_AD104_TRANSACTION) && defined(GU_ENTRY_LATCHED_SS1_PRESERVE)
 #define GU_STOCK_PROFILE_NAME "entryLatchedSs1Preserve"
-#elif defined(GU_AD104_TRANSACTION) && defined(GU_ENTRY_LATCHED_SS1_FULL)
+#elif (defined(GU_AD104_TRANSACTION) || defined(GU_ASUS_RELEASE_CANARY)) && defined(GU_ENTRY_LATCHED_SS1_FULL)
 #define GU_STOCK_PROFILE_NAME "entryLatchedSs1Full"
 #elif defined(GU_AD104_TRANSACTION)
 #error Experimental firmware requires exactly one explicit stock profile

@@ -12,3 +12,7 @@ VOID GuBootSilence(VOID);
 VOID GuBootHalt(VOID);
 /* v0.5.4: diagnostics log only while the USB log is open (GuLog faults otherwise). */
 BOOLEAN GuBootLogOpen(VOID);
+/* ASUS write build only: M key stages Memtest86+ from the USB volume; start it after GuBootClose. */
+BOOLEAN GuBootMemtestChosen(VOID);
+EFI_STATUS GuBootMemtest(VOID);
+BOOLEAN GuBootRefused(const char *stage,EFI_STATUS status);

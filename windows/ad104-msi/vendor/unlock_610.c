@@ -1295,7 +1295,7 @@ static int unlock_transaction_gfw(struct unlock_transaction_work *work)
 				return GU_RESULT(-EBUSY);
 			}
             if (!Gu.profile_verified || !GuEntrySelectorsMatch(ss0,ss1) ||
-                inaccessible(ss0) || ss0==GU_SS0_UNLOCK || ss1!=1 ||
+                inaccessible(ss0) || ss0==GU_SS0_UNLOCK ||
                 work->plm_entry!=0xffffff8f || sample.plm!=0x8b8f ||
                 sample.boot!=0x3ff || sample.cpuctl!=0x10 || wpr_hi)
                 return GU_RESULT(-EIO);
@@ -1709,7 +1709,7 @@ static int unlock_transaction_reset(struct unlock_transaction_work *work)
 
 int gpu_unlock_610_load_shared(struct pci_dev *pdev, struct gpu_unlock_610_shared *shared)
 {
-	if (!pdev || pdev->vendor!=0x10de || pdev->device!=0x2782 || !GuAd104AssetsValid()) return -ENODEV;
+	if (!pdev || pdev->vendor!=0x10de || pdev->device!=(GU_BOARD_ID>>16) || !GuAd104AssetsValid()) return -ENODEV;
 	return request_scoped(&pdev->dev, &shared->gsp, unlock_assets(pdev)->gsp);
 }
 
@@ -1724,10 +1724,10 @@ int gpu_unlock_610_unlock(struct pci_dev *pdev, const struct gpu_unlock_610_shar
 	struct unlock_transaction_work *work;
 	int ret, cleanup;
 
-    /* No EFI application calls this library yet. A future ownership adapter
-     * must prove exclusive release of GOP, console and all active consumers. */
+    /* The exact profile and ownership adapter must prove exclusive release of
+     * GOP, console and all active consumers before this entry point is armed. */
     if (Gu.transaction_attempted) return -EALREADY;
-    if (!pdev || pdev->vendor!=0x10de || pdev->device!=0x2782 ||
+    if (!pdev || pdev->vendor!=0x10de || pdev->device!=(GU_BOARD_ID>>16) ||
         !shared || shared->gsp!=&GuAssets[2].firmware || !GuAd104AssetsValid() ||
         !Gu.prom_verified || !Gu.profile_verified || !Gu.owned || !Gu.armed ||
         !Gu.display_ok || !Gu.display_check || !Gu.display_check() || Gu.fault ||
