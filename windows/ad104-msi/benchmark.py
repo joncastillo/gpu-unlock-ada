@@ -30,9 +30,15 @@ def telemetry():
 
 class Blas:
     def __init__(self):
-        self.path = Path(torch.__file__).parent / 'lib' / 'cublas64_12.dll'
-        if not self.path.is_file():
-            raise RuntimeError('Requires the installed PyTorch CUDA 12 cuBLAS DLL: ' + str(self.path))
+        library_dir = Path(torch.__file__).parent / 'lib'
+        candidates = sorted(library_dir.glob('cublas64_*.dll'))
+        if len(candidates) != 1:
+            raise RuntimeError('Requires exactly one installed PyTorch cuBLAS DLL in: ' + str(library_dir))
+        self.path = candidates[0]
+        suffix = self.path.stem.removeprefix('cublas64_')
+        self.lt_path = library_dir / f'cublasLt64_{suffix}.dll'
+        if not self.lt_path.is_file():
+            raise RuntimeError('Missing matching PyTorch cuBLASLt DLL: ' + str(self.lt_path))
         self.dll_dir = os.add_dll_directory(str(self.path.parent))
         self.lib = ct.WinDLL(str(self.path))
         p, i = ct.c_void_p, ct.c_int
@@ -165,7 +171,7 @@ def main():
                     torch_cuda=torch.version.cuda, gpu=torch.cuda.get_device_name(0),
                     capability=list(torch.cuda.get_device_capability(0)),
                     cublas_version=blas.version, cublas_sha256=sha256(blas.path),
-                    cublasLt_sha256=sha256(blas.path.parent / 'cublasLt64_12.dll'),
+                    cublasLt_sha256=sha256(blas.lt_path),
                     benchmark_sha256=sha256(__file__),
                     math_mode=16, seed=20261024, warmup_seconds=args.warmup,
                     note='cuBLAS GEMM throughput, not register-resident instruction rate or proof of unlock',
